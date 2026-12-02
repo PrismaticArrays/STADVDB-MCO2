@@ -1,0 +1,12 @@
+DROP SCHEMA IF EXISTS payment_db;
+CREATE SCHEMA payment_db;
+USE payment_db;
+
+CREATE TABLE payment (
+  payment_id SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
+  customer_id SMALLINT UNSIGNED NOT NULL,
+  staff_id TINYINT UNSIGNED NOT NULL,
+  rental_id INT DEFAULT NULL,
+  amount DECIMAL(5,2) NOT NULL,
+  payment_date DATETIME NOT NULL
+) ENGINE = InnoDB;
