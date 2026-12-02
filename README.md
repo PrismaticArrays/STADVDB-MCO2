@@ -6,7 +6,7 @@ On localhost: run webapp using flask:
 On proxmox, when updating:
 1. `cd /root/STADVDB-MCO2`
 2. Git pull
-3. Make sure config.json is configured correctly!!
+3. **_Make sure config.json is configured correctly!!!_**
 4. Install new dependencies, if necessary
   - On proxmox, can't do `pip install`, instead do `apt install python3-[PACKAGE]`. You can install multiple packages at once: `apt install python3-[PACKAGE] python3-[PACKAGE]`.
   - Bulk installation of dependencies for proxmox (please update when needed!!!):
