@@ -1,0 +1,4 @@
+{
+    "NODE_NUM": 1,
+    "SQLALCHEMY_DATABASE_URI": "mysql+pymysql://root:PaSsWoRd1369@localhost:3691/payment_db"
+}
