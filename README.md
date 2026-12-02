@@ -13,9 +13,10 @@ On proxmox, when updating:
 ```
 sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python3-flask python3-sqlalchemy python3-pymysql python3-pandas
 ```
-6. Restart flaskapp service: `sudo systemctl restart flaskapp`
-7. Check flaskapp service status: `sudo systemctl status flaskapp`
-8. Check status on node's webpage:
+5. Restart flaskapp service: `sudo systemctl restart flaskapp`
+6. Check flaskapp service status: `sudo systemctl status flaskapp`
+  - If its not active, try `python3 -m flask run` to see what the error is
+7. Check status on node's webpage:
   - hera (Node 1):   http://103.231.240.136:10133
   - artemis (Node 2):   http://103.231.240.136:10134
   - athena (Node 3):   http://103.231.240.136:10135
