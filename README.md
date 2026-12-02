@@ -8,9 +8,14 @@ On proxmox, when updating:
 2. Git pull
 3. Make sure config.json is configured correctly!!
 4. Install new dependencies, if necessary
-5. Restart flaskapp service: `sudo systemctl restart flaskapp`
-6. Check flaskapp service status: `sudo systemctl status flaskapp`
-7. Check status on node's webpage:
+  - On proxmox, can't do `pip install`, instead do `apt install python3-[PACKAGE]`. You can install multiple packages at once: `apt install python3-[PACKAGE] python3-[PACKAGE]`.
+  - Bulk installation of dependencies for proxmox (please update when needed!!!):
+```
+sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python3-flask python3-sqlalchemy python3-pymysql python3-pandas
+```
+6. Restart flaskapp service: `sudo systemctl restart flaskapp`
+7. Check flaskapp service status: `sudo systemctl status flaskapp`
+8. Check status on node's webpage:
   - hera (Node 1):   http://103.231.240.136:10133
   - artemis (Node 2):   http://103.231.240.136:10134
   - athena (Node 3):   http://103.231.240.136:10135
