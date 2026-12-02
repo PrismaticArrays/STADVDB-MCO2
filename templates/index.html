@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Payment Database Manager</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; padding: 32px; font-family: Arial, sans-serif;
+            color: #222; background: #f5f6f8;
+        }
+        main { max-width: 1200px; margin: 0 auto; }
+        h1 { margin-top: 0; }
+        .toolbar { display: flex; gap: 10px; margin: 20px 0; flex-wrap: wrap; }
+        button {
+            border: 0; border-radius: 5px; padding: 10px 16px;
+            cursor: pointer; color: white; font-size: 14px;
+        }
+        .add { background: #198754; }
+        .update { background: #0d6efd; }
+        .delete { background: #dc3545; }
+        .cancel { background: #6c757d; }
+        .table-wrap {
+            overflow-x: auto; background: white; border: 1px solid #ddd;
+            border-radius: 7px;
+        }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 11px 13px; border-bottom: 1px solid #e5e5e5; text-align: left; }
+        th { background: #eee; }
+        tr:last-child td { border-bottom: 0; }
+        .flash { padding: 12px; border-radius: 5px; margin: 10px 0; }
+        .flash.success { background: #d1e7dd; color: #0f5132; }
+        .flash.error { background: #f8d7da; color: #842029; }
+        .modal {
+            display: none; position: fixed; z-index: 10; inset: 0;
+            background: rgba(0,0,0,.5); align-items: center; justify-content: center;
+            padding: 20px;
+        }
+        .modal.open { display: flex; }
+        .modal-content {
+            background: white; width: 100%; max-width: 520px; max-height: 90vh;
+            overflow-y: auto; padding: 24px; border-radius: 8px;
+        }
+        .modal-content h2 { margin-top: 0; }
+        label { display: block; margin: 12px 0 5px; font-weight: bold; }
+        input { width: 100%; padding: 9px; border: 1px solid #bbb; border-radius: 4px; }
+        .form-actions { display: flex; gap: 8px; margin-top: 20px; }
+        .empty { padding: 20px; text-align: center; color: #666; }
+        @media (max-width: 600px) { body { padding: 16px; } }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Payment Database Manager</h1>
+    <p>View and manage records in the <code>payment</code> table.</p>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="flash {{ category }}">{{ message }}</div>
+        {% endfor %}
+    {% endwith %}
+
+    <div class="toolbar">
+        <button class="add" type="button" onclick="openModal('addModal')">Add Payment</button>
+        <button class="update" type="button" onclick="openModal('updateModal')">Update Payment</button>
+        <button class="delete" type="button" onclick="openModal('deleteModal')">Delete Payment</button>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Payment ID</th>
+                    <th>Customer ID</th>
+                    <th>Store ID</th>
+                    <th>Rental ID</th>
+                    <th>Amount</th>
+                    <th>Payment Date</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for payment in payments %}
+                <tr>
+                    <td>{{ payment.payment_id }}</td>
+                    <td>{{ payment.customer_id }}</td>
+                    <td>{{ payment.store_id }}</td>
+                    <td>{{ payment.rental_id if payment.rental_id is not none else "" }}</td>
+                    <td>{{ "%.2f"|format(payment.amount|float) }}</td>
+                    <td>{{ payment.payment_date }}</td>
+                </tr>
+                {% else %}
+                <tr><td class="empty" colspan="6">No payment records found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</main>
+
+<!-- Add modal -->
+<div class="modal" id="addModal">
+    <div class="modal-content">
+        <h2>Add Payment</h2>
+        <form action="{{ url_for('add_payment') }}" method="POST">
+            <label for="add_payment_id">Payment ID</label>
+            <input id="add_payment_id" name="payment_id" type="number" min="1" max="65535" required>
+            <label for="add_customer_id">Customer ID</label>
+            <input id="add_customer_id" name="customer_id" type="number" min="1" max="65535" required>
+            <label for="add_store_id">Store ID</label>
+            <input id="add_store_id" name="store_id" type="number" min="1" max="255" required>
+            <label for="add_rental_id">Rental ID</label>
+            <input id="add_rental_id" name="rental_id" type="number" min="0" required>
+            <label for="add_amount">Amount</label>
+            <input id="add_amount" name="amount" type="number" min="0" max="999.99" step="0.01" required>
+            <label for="add_payment_date">Payment Date</label>
+            <input id="add_payment_date" name="payment_date" type="datetime-local" required>
+            <div class="form-actions">
+                <button class="add" type="submit">Add</button>
+                <button class="cancel" type="button" onclick="closeModal('addModal')">Cancel</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Update modal -->
+<div class="modal" id="updateModal">
+    <div class="modal-content">
+        <h2>Update Payment</h2>
+        <form action="{{ url_for('update_payment') }}" method="POST">
+            <label for="update_payment_id">Payment ID to update</label>
+            <input id="update_payment_id" name="payment_id" type="number" min="1" max="65535" required>
+            <label for="update_customer_id">New Customer ID</label>
+            <input id="update_customer_id" name="customer_id" type="number" min="1" max="65535" required>
+            <label for="update_store_id">New Store ID</label>
+            <input id="update_store_id" name="store_id" type="number" min="1" max="255" required>
+            <label for="update_rental_id">New Rental ID</label>
+            <input id="update_rental_id" name="rental_id" type="number" min="0" required>
+            <label for="update_amount">New Amount</label>
+            <input id="update_amount" name="amount" type="number" min="0" max="999.99" step="0.01" required>
+            <label for="update_payment_date">New Payment Date</label>
+            <input id="update_payment_date" name="payment_date" type="datetime-local" required>
+            <div class="form-actions">
+                <button class="update" type="submit">Update</button>
+                <button class="cancel" type="button" onclick="closeModal('updateModal')">Cancel</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Delete modal -->
+<div class="modal" id="deleteModal">
+    <div class="modal-content">
+        <h2>Delete Payment</h2>
+        <form action="{{ url_for('delete_payment') }}" method="POST"
+              onsubmit="return confirm('Are you sure you want to delete this payment?');">
+            <label for="delete_payment_id">Payment ID to delete</label>
+            <input id="delete_payment_id" name="payment_id" type="number" min="1" max="65535" required>
+            <div class="form-actions">
+                <button class="delete" type="submit">Delete</button>
+                <button class="cancel" type="button" onclick="closeModal('deleteModal')">Cancel</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+    function openModal(id) {
+        document.getElementById(id).classList.add("open");
+    }
+    function closeModal(id) {
+        document.getElementById(id).classList.remove("open");
+    }
+    window.addEventListener("click", function(event) {
+        if (event.target.classList.contains("modal")) {
+            event.target.classList.remove("open");
+        }
+    });
+    window.addEventListener("keydown", function(event) {
+        if (event.key === "Escape") {
+            document.querySelectorAll(".modal.open").forEach(modal => modal.classList.remove("open"));
+        }
+    });
+</script>
+</body>
+</html>
