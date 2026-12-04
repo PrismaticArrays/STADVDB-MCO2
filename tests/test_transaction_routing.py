@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
-
+from datetime import datetime
 import node_startup
 
 with patch.object(node_startup, "main"):
@@ -55,16 +55,36 @@ class TransactionRoutingTests(unittest.TestCase):
             NODE1_URL="http://central.test",
             LOCAL_SHARED_DATABASE=False,
         )
-        response = MagicMock()
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"success": True}
+        connection = MagicMock()
+        queued = SimpleNamespace(id=12, request_id="queued-request", operation_type="DELETE",
+                                 payload_json='{"payment_id": 41}')
+        connection.execute.side_effect = [
+            SimpleNamespace(lastrowid=12),
+            MagicMock(all=MagicMock(return_value=[queued])),
+            MagicMock(),
+        ]
 
-        with patch.object(payment_app.requests, "request", return_value=response) as send:
-            payment_app.submit_payment_write("DELETE", {"payment_id": 41})
+        @contextmanager
+        def locked_connection(node_id, payment_id):
+            self.assertEqual((node_id, payment_id), (2, 41))
+            yield connection
 
+        with patch.object(payment_app, "fragment_write_lock", locked_connection):
+            with patch.object(payment_app.requests, "request", return_value=response) as send:
+                result = payment_app.submit_payment_write("DELETE", {"payment_id": 41})
+
+        self.assertEqual(result, "COMPLETED")
+        statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+        self.assertIn("INSERT INTO payment_write_outbox", statements[0])
+        self.assertIn("UPDATE payment_write_outbox", statements[-1])
         send.assert_called_once_with(
             "DELETE",
             "http://central.test/internal/payment",
             data={"payment_id": 41},
-            timeout=10,
+            headers={"X-Payment-Request-ID": "queued-request"},
+            timeout=(2, 9),
         )
         response.raise_for_status.assert_called_once_with()
 
@@ -85,19 +105,21 @@ class TransactionRoutingTests(unittest.TestCase):
             NODE2_URL="http://127.0.0.1:5002",
         )
         response = MagicMock()
+        response.json.return_value = {"success": True}
 
         with patch.object(
             payment_app.requests, "request", return_value=response
         ) as send:
             payment_app.replicate_to_fragment(
-                "DELETE", 1, {"payment_id": 41}
+                "DELETE", 1, {"payment_id": 41}, recovery_id=12
             )
 
         send.assert_called_once_with(
             "DELETE",
             "http://127.0.0.1:5002/internal/payment/replicate",
             data={"payment_id": 41},
-            timeout=10,
+            headers={"X-Replication-ID": "12"},
+            timeout=(1, 3),
         )
         response.raise_for_status.assert_called_once_with()
 
@@ -128,7 +150,7 @@ class TransactionRoutingTests(unittest.TestCase):
         self.assertIn("INSERT INTO payment_node2", statement)
 
     def test_payment_write_lock_is_acquired_and_released(self):
-        lock_connection = MagicMock()
+        lock_connection = MagicMock(invalidated=False)
         lock_connection.execute.side_effect = [
             MagicMock(scalar=MagicMock(return_value=1)),
             MagicMock(scalar=MagicMock(return_value=1)),
@@ -158,13 +180,13 @@ class TransactionRoutingTests(unittest.TestCase):
             "store_id": 1,
             "rental_id": 9,
             "amount": "3.50",
-            "payment_date": "2025-01-01 12:00:00",
+            "payment_date": datetime(2025, 1, 1, 12, 0, 0),
         }
 
         for operation, expected_calls in (
-            ("add", 1),
-            ("update", 2),
-            ("delete", 2),
+            ("add", 2),
+            ("update", 3),
+            ("delete", 3),
         ):
             with self.subTest(operation=operation):
                 connection = MagicMock()
@@ -181,7 +203,7 @@ class TransactionRoutingTests(unittest.TestCase):
                 with patch.object(
                     payment_app, "payment_write_lock", locked_connection
                 ):
-                    with patch.object(payment_app, "replicate_to_fragment"):
+                    with patch.object(payment_app, "flush_central_replication") as flush:
                         if operation == "add":
                             payment_app.central_add_and_replicate(values)
                         elif operation == "update":
@@ -190,6 +212,8 @@ class TransactionRoutingTests(unittest.TestCase):
                             payment_app.central_delete_and_replicate(41)
 
                 self.assertEqual(connection.execute.call_count, expected_calls)
+                self.assertIn("INSERT INTO replication_outbox", str(connection.execute.call_args.args[0]))
+                flush.assert_called_once_with(connection, 41)
                 transaction.execute.assert_not_called()
 
 

@@ -14,7 +14,7 @@ MAX_RETRIES = 5
 RETRY_DELAY = 5
 
 
-def request_payments(node_url, store_id=None):
+def request_payments(node_url, store_id=None, max_retries=MAX_RETRIES):
     """
     Request payment records from another node.
 
@@ -29,11 +29,11 @@ def request_payments(node_url, store_id=None):
     if store_id is not None:
         params["store_id"] = store_id
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    for attempt in range(1, max_retries + 1):
         try:
             print(
                 f"Requesting payments from {node_url} "
-                f"(attempt {attempt}/{MAX_RETRIES})..."
+                f"(attempt {attempt}/{max_retries})..."
             )
 
             response = requests.get(
@@ -56,7 +56,7 @@ def request_payments(node_url, store_id=None):
         except (requests.RequestException, ValueError) as error:
             print(f"Request failed: {error}")
 
-            if attempt < MAX_RETRIES:
+            if attempt < max_retries:
                 time.sleep(RETRY_DELAY * attempt)
 
     raise ConnectionError(
@@ -218,7 +218,7 @@ def sync_central(engine, config, target_table="payment"):
     )
 
 
-def sync_fragment(engine, config, store_id, target_table="payment"):
+def sync_fragment(engine, config, store_id, target_table="payment", max_retries=MAX_RETRIES):
     """
     Nodes 2 and 3:
     Retrieve their assigned payment fragment from Node 1.
@@ -230,7 +230,8 @@ def sync_fragment(engine, config, store_id, target_table="payment"):
 
     payments = request_payments(
         node_url=config["NODE1_URL"],
-        store_id=store_id
+        store_id=store_id,
+        max_retries=max_retries,
     )
 
     inserted = insert_missing_payments(
