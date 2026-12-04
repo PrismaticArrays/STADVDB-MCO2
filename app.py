@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from sqlalchemy import create_engine, text
 import pandas as pd
+import node_startup
 
 
 app = Flask(__name__)
@@ -17,6 +18,7 @@ engine = create_engine(app.config["SQLALCHEMY_DATABASE_URI"])
 print("Connecting to database: ", app.config["SQLALCHEMY_DATABASE_URI"])
 print("==============================================")
 
+node_startup.main()
 
 def get_payments():
     """Return payment rows as dictionaries for the HTML table."""
