@@ -23,9 +23,9 @@ sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python
 
 Quick restart of flaskapp service:
 ```
-sudo systemctl daemon-reload
-sudo systemctl reset-failed flaskapp
-sudo systemctl enable flaskapp
+sudo systemctl daemon-reload;
+sudo systemctl reset-failed flaskapp;
+sudo systemctl enable flaskapp;
 sudo systemctl restart flaskapp
 ```
 
