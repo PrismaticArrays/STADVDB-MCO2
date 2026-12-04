@@ -22,7 +22,7 @@ def request_payments(node_url, store_id=None):
     belonging to that store.
     """
 
-    url = f"{node_url.rstrip('/')}/internal/payments"
+    url = f"{node_url.rstrip('/')}/internal/payment"
 
     params = {}
 
