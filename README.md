@@ -32,3 +32,7 @@ On proxmox, use `nano config.json`. Make sure to save before exiting and restart
 ```
 "mysql+pymysql://[username]:[password]@localhost:[port]/payment_db"
 ```
+- Default URI for each VM's local mysql database:
+```
+mysql+pymysql://flask_user:password@localhost:3306/payment_db
+```
