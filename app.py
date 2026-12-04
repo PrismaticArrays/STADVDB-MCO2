@@ -1,5 +1,7 @@
 from flask import Flask, render_template, request, redirect, url_for, flash
+from contextlib import contextmanager
 import json
+import sys
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
 
@@ -11,26 +13,77 @@ import node_startup
 
 app = Flask(__name__)
 app.secret_key = "replace-this-with-a-random-secret-key"
+
+local_node_num = None
+if __name__ == "__main__" and len(sys.argv) > 1:
+    if len(sys.argv) != 2 or sys.argv[1] not in {"1", "2", "3"}:
+        raise SystemExit("Usage: python app.py [1|2|3]")
+    local_node_num = int(sys.argv[1])
+
 app.config.from_file("config.json", load=json.load)
+app.config["LOCAL_SHARED_DATABASE"] = local_node_num is not None
+if local_node_num is not None:
+    app.config["NODE_NUM"] = local_node_num
+    app.config["NODE1_URL"] = "http://127.0.0.1:5001"
+    app.config["NODE2_URL"] = "http://127.0.0.1:5002"
+    app.config["NODE3_URL"] = "http://127.0.0.1:5003"
 
 print("==============================================")
 print("Flask app starting!")
 print("Node: ", app.config["NODE_NUM"])
-engine = create_engine(app.config["SQLALCHEMY_DATABASE_URI"])
+engine = create_engine(
+    app.config["SQLALCHEMY_DATABASE_URI"],
+    isolation_level="READ COMMITTED",
+    pool_pre_ping=True
+)
 print("Connecting to database: ", app.config["SQLALCHEMY_DATABASE_URI"])
 print("==============================================")
 
-node_startup.main()
+if app.config["LOCAL_SHARED_DATABASE"]:
+    node_startup.main(
+        node_num_override=local_node_num,
+        local_shared_database=True,
+        node_urls={
+            "NODE1_URL": app.config["NODE1_URL"],
+            "NODE2_URL": app.config["NODE2_URL"],
+            "NODE3_URL": app.config["NODE3_URL"],
+        },
+    )
+else:
+    node_startup.main()
+
+
+def payment_table():
+    """Return this node's table; local nodes share one DB but not one copy."""
+    if not app.config["LOCAL_SHARED_DATABASE"]:
+        return "payment"
+    return {
+        1: "payment",
+        2: "payment_node2",
+        3: "payment_node3",
+    }[int(app.config["NODE_NUM"])]
+
+
+def node_fragment_store_id():
+    """Return the store fragment visible to this node, if it is a partition."""
+    return {2: 1, 3: 2}.get(int(app.config["NODE_NUM"]))
 
 def get_payments():
     """Return payment rows as dictionaries for the HTML table."""
-    query = text("""
+    store_id = node_fragment_store_id()
+    fragment_filter = "WHERE store_id = :store_id" if store_id is not None else ""
+    query = text(f"""
         SELECT payment_id, customer_id, store_id, rental_id, amount, payment_date
-        FROM payment
+        FROM {payment_table()}
+        """ + fragment_filter + """
         ORDER BY payment_id
     """)
     with engine.connect() as conn:
-        df = pd.read_sql(query, con=conn)
+        df = pd.read_sql(
+            query,
+            con=conn,
+            params={"store_id": store_id} if store_id is not None else {}
+        )
     return df.to_dict(orient="records")
 
 def search_payments(form):
@@ -66,13 +119,18 @@ def search_payments(form):
     if not conditions:
         raise ValueError("Enter at least one field to search.")
 
+    node_store_id = node_fragment_store_id()
+    if node_store_id is not None:
+        conditions.append("store_id = :node_store_id")
+        params["node_store_id"] = node_store_id
+
     #this query becomes:
     # WHERE field = :field
     # AND other_field = :other_field
-    query = text("""
+    query = text(f"""
         SELECT payment_id, customer_id, store_id,
                rental_id, amount, payment_date
-        FROM payment
+        FROM {payment_table()}
         WHERE """ + " AND ".join(conditions) + """
         ORDER BY payment_id
     """)
@@ -141,6 +199,33 @@ def payment_payload(values):
     return payload
 
 
+@contextmanager
+def payment_write_lock(payment_id):
+    """Serialize writes to one payment across all app workers on the central DB."""
+    lock_name = f"mco2-payment-{payment_id}"
+    with engine.connect() as lock_connection:
+        acquired = lock_connection.execute(
+            text("SELECT GET_LOCK(:lock_name, :timeout)"),
+            {"lock_name": lock_name, "timeout": 10}
+        ).scalar()
+        if acquired != 1:
+            raise TimeoutError(
+                f"Could not acquire the write lock for payment {payment_id}."
+            )
+        lock_connection.commit()
+        try:
+            yield lock_connection
+        finally:
+            released = lock_connection.execute(
+                text("SELECT RELEASE_LOCK(:lock_name)"),
+                {"lock_name": lock_name}
+            ).scalar()
+            if released != 1:
+                raise RuntimeError(
+                    f"Could not release the write lock for payment {payment_id}."
+                )
+
+
 def replicate_to_fragment(method, store_id, values):
     """Send one operation to its owning fragment; the receiver never rebroadcasts."""
     url = f"{get_fragment_url(store_id)}/internal/payment/replicate"
@@ -156,15 +241,16 @@ def central_add_and_replicate(values):
     if int(app.config["NODE_NUM"]) != 1:
         raise RuntimeError("Payment changes must be submitted to Node 1.")
 
-    with engine.begin() as conn:
-        conn.execute(text("""
-            INSERT INTO payment
-                (payment_id, customer_id, store_id, rental_id, amount, payment_date)
-            VALUES
-                (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
-        """), values)
+    with payment_write_lock(values["payment_id"]) as lock_connection:
+        with lock_connection.begin():
+            lock_connection.execute(text(f"""
+                INSERT INTO {payment_table()}
+                    (payment_id, customer_id, store_id, rental_id, amount, payment_date)
+                VALUES
+                    (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
+            """), values)
 
-    replicate_to_fragment("POST", values["store_id"], values)
+        replicate_to_fragment("POST", values["store_id"], values)
 
 
 def central_update_and_replicate(values):
@@ -172,31 +258,34 @@ def central_update_and_replicate(values):
     if int(app.config["NODE_NUM"]) != 1:
         raise RuntimeError("Payment changes must be submitted to Node 1.")
 
-    with engine.begin() as conn:
-        existing = conn.execute(text("""
-            SELECT store_id FROM payment WHERE payment_id = :payment_id
-        """), {"payment_id": values["payment_id"]}).first()
-        if existing is None:
-            raise ValueError(f"Payment {values['payment_id']} was not found.")
-        old_store_id = int(existing.store_id)
+    with payment_write_lock(values["payment_id"]) as lock_connection:
+        with lock_connection.begin():
+            existing = lock_connection.execute(text(f"""
+                SELECT store_id FROM {payment_table()}
+                WHERE payment_id = :payment_id
+                FOR UPDATE
+            """), {"payment_id": values["payment_id"]}).first()
+            if existing is None:
+                raise ValueError(f"Payment {values['payment_id']} was not found.")
+            old_store_id = int(existing.store_id)
 
-        conn.execute(text("""
-            UPDATE payment
-            SET customer_id = :customer_id,
-                store_id = :store_id,
-                rental_id = :rental_id,
-                amount = :amount,
-                payment_date = :payment_date
-            WHERE payment_id = :payment_id
-        """), values)
+            lock_connection.execute(text(f"""
+                UPDATE {payment_table()}
+                SET customer_id = :customer_id,
+                    store_id = :store_id,
+                    rental_id = :rental_id,
+                    amount = :amount,
+                    payment_date = :payment_date
+                WHERE payment_id = :payment_id
+            """), values)
 
-    new_store_id = values["store_id"]
-    if old_store_id != new_store_id:
-        # Remove the old copy, then create/update the copy in the new fragment.
-        replicate_to_fragment("DELETE", old_store_id, values)
-        replicate_to_fragment("POST", new_store_id, values)
-    else:
-        replicate_to_fragment("PUT", new_store_id, values)
+        new_store_id = values["store_id"]
+        if old_store_id != new_store_id:
+            # Remove the old copy, then create/update the copy in the new fragment.
+            replicate_to_fragment("DELETE", old_store_id, values)
+            replicate_to_fragment("POST", new_store_id, values)
+        else:
+            replicate_to_fragment("PUT", new_store_id, values)
 
 
 def central_delete_and_replicate(payment_id):
@@ -204,25 +293,55 @@ def central_delete_and_replicate(payment_id):
     if int(app.config["NODE_NUM"]) != 1:
         raise RuntimeError("Payment changes must be submitted to Node 1.")
 
-    with engine.begin() as conn:
-        existing = conn.execute(text("""
-            SELECT store_id FROM payment WHERE payment_id = :payment_id
-        """), {"payment_id": payment_id}).first()
-        if existing is None:
-            raise ValueError(f"Payment {payment_id} was not found.")
-        store_id = int(existing.store_id)
-        conn.execute(text("""
-            DELETE FROM payment WHERE payment_id = :payment_id
-        """), {"payment_id": payment_id})
+    with payment_write_lock(payment_id) as lock_connection:
+        with lock_connection.begin():
+            existing = lock_connection.execute(text(f"""
+                SELECT store_id FROM {payment_table()}
+                WHERE payment_id = :payment_id
+                FOR UPDATE
+            """), {"payment_id": payment_id}).first()
+            if existing is None:
+                raise ValueError(f"Payment {payment_id} was not found.")
+            store_id = int(existing.store_id)
+            lock_connection.execute(text(f"""
+                DELETE FROM {payment_table()} WHERE payment_id = :payment_id
+            """), {"payment_id": payment_id})
 
-    replicate_to_fragment("DELETE", store_id, {"payment_id": payment_id})
+        replicate_to_fragment("DELETE", store_id, {"payment_id": payment_id})
+
+
+def submit_payment_write(method, values):
+    """Route every web-app write through Node 1, the sole write coordinator."""
+    if int(app.config["NODE_NUM"]) == 1:
+        if method == "POST":
+            central_add_and_replicate(values)
+        elif method == "PUT":
+            central_update_and_replicate(values)
+        elif method == "DELETE":
+            central_delete_and_replicate(values["payment_id"])
+        else:
+            raise ValueError(f"Unsupported payment operation: {method}")
+        return
+
+    payload = (
+        {"payment_id": values["payment_id"]}
+        if method == "DELETE"
+        else payment_payload(values)
+    )
+    response = requests.request(
+        method,
+        f"{app.config['NODE1_URL'].rstrip('/')}/internal/payment",
+        data=payload,
+        timeout=10
+    )
+    response.raise_for_status()
 
 
 @app.route("/payment/add", methods=["POST"])
 def add_payment():
     try:
         values = parse_payment_form(request.form)
-        central_add_and_replicate(values)
+        submit_payment_write("POST", values)
         flash(f"Payment {values['payment_id']} was added on Node 1 and replicated.", "success")
     except (KeyError, ValueError, InvalidOperation) as exc:
         flash(f"Could not add payment: {exc}", "error")
@@ -239,7 +358,7 @@ def add_payment():
 def update_payment():
     try:
         values = parse_payment_form(request.form)
-        central_update_and_replicate(values)
+        submit_payment_write("PUT", values)
         flash(f"Payment {values['payment_id']} was updated and replicated.", "success")
     except (KeyError, ValueError, InvalidOperation) as exc:
         flash(f"Could not update payment: {exc}", "error")
@@ -256,7 +375,7 @@ def update_payment():
 def delete_payment():
     try:
         payment_id = int(request.form["payment_id"])
-        central_delete_and_replicate(payment_id)
+        submit_payment_write("DELETE", {"payment_id": payment_id})
         flash(f"Payment {payment_id} was deleted and replicated.", "success")
     except (KeyError, ValueError) as exc:
         flash(f"Could not delete payment: {exc}", "error")
@@ -309,9 +428,12 @@ def clear_search():
 def return_payments():
     # returns json rows of payment depending on given store_id, unless if no store_id was given, where it will return all payment rows
     store_id = request.args.get("store_id", type=int)
-    query = text("""
+    node_store_id = node_fragment_store_id()
+    if node_store_id is not None:
+        store_id = node_store_id
+    query = text(f"""
             SELECT payment_id, customer_id, store_id, rental_id, amount, payment_date
-            FROM payment
+            FROM {payment_table()}
             WHERE (:store_id IS NULL OR store_id = :store_id)
             ORDER BY payment_id
     """)
@@ -374,15 +496,15 @@ def replicate_payment():
         if method == "DELETE":
             payment_id = int(request.form["payment_id"])
             with engine.begin() as conn:
-                conn.execute(text("""
-                    DELETE FROM payment WHERE payment_id = :payment_id
+                conn.execute(text(f"""
+                    DELETE FROM {payment_table()} WHERE payment_id = :payment_id
                 """), {"payment_id": payment_id})
         else:
             values = parse_payment_form(request.form)
             # Upsert makes repeated delivery safe for POST and PUT replication.
             with engine.begin() as conn:
-                conn.execute(text("""
-                    INSERT INTO payment
+                conn.execute(text(f"""
+                    INSERT INTO {payment_table()}
                         (payment_id, customer_id, store_id, rental_id, amount, payment_date)
                     VALUES
                         (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
@@ -412,4 +534,5 @@ def replicate_payment():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    port = 5000 + local_node_num if local_node_num is not None else 5000
+    app.run(host="0.0.0.0", port=port, debug=False)

@@ -49,3 +49,45 @@ On proxmox, use `nano config.json`. Make sure to save before exiting and restart
 ```
 mysql+pymysql://flask_user:password@localhost:3306/payment_db
 ```
+
+# Concurrency and consistency
+Node 1 is the single write coordinator in the deployed setup. Add, update, and
+delete requests submitted from any node are sent to Node 1. Node 1 sets the
+MySQL connection isolation level to `READ COMMITTED`, locks the payment row
+while updating or deleting it, and takes a MySQL named lock for that payment
+ID until replication finishes. This serializes conflicting writes to the same
+payment across web workers while allowing writes to different payments to
+proceed concurrently. A successful write response is returned only after the
+owning fragment has acknowledged the replicated change.
+
+If a fragment is unavailable, the central write may already have committed
+when the request reports a replication error. Durable retry/recovery of that
+case is not implemented by this concurrency change.
+
+# Local shared-database test
+For local concurrency tests, create and seed one MySQL `payment_db` using
+`sql/payment-schema.sql` and `sql/payment-data.sql`, then set
+`SQLALCHEMY_DATABASE_URI` in `config.json` to that database. The schema script
+drops and recreates the database, so use it only when resetting a disposable
+test database.
+
+Run Node 1 first, then start each partition in a separate terminal from the
+repository root:
+```
+python app.py 1
+python app.py 2
+python app.py 3
+```
+
+These local modes all use the same configured database, but keep separate
+copies in the `payment` (Node 1), `payment_node2`, and `payment_node3` tables.
+Node 2 and Node 3 create their local table and fetch their assigned fragment
+from Node 1 at startup. Node 1 is available on port 5001, Node 2 on port 5002,
+and Node 3 on port 5003. The partition views show Node 2's `store_id = 1`
+rows and Node 3's `store_id = 2` rows. Writes from either partition app are
+forwarded to Node 1 and replicated over HTTP to the owning local node, just as
+in the Proxmox setup.
+
+Without a node argument, `python app.py` uses `NODE_NUM` and the node URLs from
+`config.json`, preserving the separate-database deployment configuration used
+on Proxmox.

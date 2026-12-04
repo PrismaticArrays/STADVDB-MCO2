@@ -64,7 +64,9 @@ def request_payments(node_url, store_id=None):
     )
 
 
-def insert_missing_payments(engine, payments, expected_store_id=None):
+def insert_missing_payments(
+    engine, payments, expected_store_id=None, target_table="payment"
+):
     """
     Insert payment records that do not already exist locally.
 
@@ -74,12 +76,15 @@ def insert_missing_payments(engine, payments, expected_store_id=None):
         2    = accept only store 2 records.
     """
 
+    if target_table not in {"payment", "payment_node2", "payment_node3"}:
+        raise ValueError(f"Unsupported payment target table: {target_table}")
+
     if not payments:
         print("No payment records received.")
         return 0
 
-    insert_query = text("""
-        INSERT INTO payment (
+    insert_query = text(f"""
+        INSERT INTO {target_table} (
             payment_id,
             customer_id,
             store_id,
@@ -177,7 +182,7 @@ def insert_missing_payments(engine, payments, expected_store_id=None):
     return inserted_count
 
 
-def sync_central(engine, config):
+def sync_central(engine, config, target_table="payment"):
     """
     Node 1:
     Retrieve all payment rows from Nodes 2 and 3.
@@ -201,7 +206,8 @@ def sync_central(engine, config):
 
         inserted = insert_missing_payments(
             engine=engine,
-            payments=payments
+            payments=payments,
+            target_table=target_table
         )
 
         total_inserted += inserted
@@ -212,7 +218,7 @@ def sync_central(engine, config):
     )
 
 
-def sync_fragment(engine, config, store_id):
+def sync_fragment(engine, config, store_id, target_table="payment"):
     """
     Nodes 2 and 3:
     Retrieve their assigned payment fragment from Node 1.
@@ -230,7 +236,8 @@ def sync_fragment(engine, config, store_id):
     inserted = insert_missing_payments(
         engine=engine,
         payments=payments,
-        expected_store_id=store_id
+        expected_store_id=store_id,
+        target_table=target_table
     )
 
     print(
