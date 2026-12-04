@@ -29,6 +29,53 @@ def get_payments():
         df = pd.read_sql(query, con=conn)
     return df.to_dict(orient="records")
 
+def search_payments(form):
+    """Search payment rows using only fields with entered values."""
+    fields = [
+        "payment_id",
+        "customer_id",
+        "store_id",
+        "rental_id",
+        "amount",
+        "payment_date"
+    ]
+
+    conditions = []
+    params = {}
+
+    for field in fields:
+        value = form.get(field, "").strip()
+
+        if value:
+            if field == "payment_date":
+                value = datetime.fromisoformat(value.replace("T", " "))
+
+            elif field == "amount":
+                value = Decimal(value)
+
+            else:
+                value = int(value)
+
+            conditions.append(f"{field} = :{field}")
+            params[field] = value
+
+    if not conditions:
+        raise ValueError("Enter at least one field to search.")
+
+    #this query becomes:
+    # WHERE field = :field
+    # AND other_field = :other_field
+    query = text("""
+        SELECT payment_id, customer_id, store_id,
+               rental_id, amount, payment_date
+        FROM payment
+        WHERE """ + " AND ".join(conditions) + """
+        ORDER BY payment_id
+    """)
+
+    with engine.connect() as conn:
+        result = conn.execute(query, params)
+        return [dict(row._mapping) for row in result]
 
 def parse_payment_form(form):
     """Validate and convert fields shared by Add and Update."""
@@ -66,11 +113,11 @@ def parse_payment_form(form):
 def start():
     try:
         payments = get_payments()
-        return render_template("index.html", payments=payments)
+        return render_template("index.html", payments=payments, search_active=False)
     except Exception as exc:
         app.logger.exception("Could not load payment records")
         flash(f"Could not load payment records: {exc}", "error")
-        return render_template("index.html", payments=[])
+        return render_template("index.html", payments=[], search_active=False)
 
 
 @app.route("/payment/add", methods=["POST"])
@@ -138,6 +185,42 @@ def delete_payment():
         app.logger.exception("Delete payment failed")
         flash(f"Could not delete payment: {exc}", "error")
     return redirect(url_for("start"))
+
+@app.route("/payment/search", methods=["POST"])
+def search_payment():
+    try:
+        payments = search_payments(request.form)
+
+        flash(f"Found {len(payments)} matching payment record(s).", "success")
+
+        return render_template(
+            "index.html",
+            payments=payments,
+            search_active=True
+        )
+
+    except (ValueError, InvalidOperation) as exc:
+        flash(f"Could not search payments: {exc}", "error")
+        return render_template(
+            "index.html",
+            payments=get_payments(),
+            search_active=False
+        )
+
+    except Exception as exc:
+        app.logger.exception("Search payment failed")
+        flash(f"Could not search payments: {exc}", "error")
+        return render_template(
+            "index.html",
+            payments=get_payments(),
+            search_active=False
+        )
+
+
+@app.route("/payment/search/clear")
+def clear_search():
+    return redirect(url_for("start"))
+
 
 @app.route("/internal/payment", methods=["GET"])
 def return_payments():

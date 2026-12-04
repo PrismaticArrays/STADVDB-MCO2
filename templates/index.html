@@ -47,6 +47,7 @@
         input { width: 100%; padding: 9px; border: 1px solid #bbb; border-radius: 4px; }
         .form-actions { display: flex; gap: 8px; margin-top: 20px; }
         .empty { padding: 20px; text-align: center; color: #666; }
+        .search { background: #6f42c1; }
         @media (max-width: 600px) { body { padding: 16px; } }
     </style>
 </head>
@@ -65,7 +66,19 @@
         <button class="add" type="button" onclick="openModal('addModal')">Add Payment</button>
         <button class="update" type="button" onclick="openModal('updateModal')">Update Payment</button>
         <button class="delete" type="button" onclick="openModal('deleteModal')">Delete Payment</button>
+        <button class="search" type="button" onclick="openModal('searchModal')">Search Payment</button>
+
+        {% if search_active %}
+            <button class="cancel" type="button"
+                    onclick="window.location.href='{{ url_for('clear_seach') }}'">
+                Clear Search
+            </button>
+        {% endif %}
     </div>
+
+    {% if search_active %}
+        <p><strong>Search Results</strong></p>
+    {% endif %}
 
     <div class="table-wrap">
         <table>
@@ -158,6 +171,47 @@
             <div class="form-actions">
                 <button class="delete" type="submit">Delete</button>
                 <button class="cancel" type="button" onclick="closeModal('deleteModal')">Cancel</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Search modal -->
+<div class="modal" id="searchModal">
+    <div class="modal-content">
+        <h2>Search Payments</h2>
+        <p>Enter one or more fields to find matching payment records.</p>
+
+        <form action="{{ url_for('search_payment') }}" method="POST">
+
+            <label for="search_payment_id">Payment ID</label>
+            <input id="search_payment_id" name="payment_id" type="number"
+                   min="1" max="65535">
+
+            <label for="search_customer_id">Customer ID</label>
+            <input id="search_customer_id" name="customer_id" type="number"
+                   min="1" max="65535">
+
+            <label for="search_store_id">Store ID</label>
+            <input id="search_store_id" name="store_id" type="number"
+                   min="1" max="255">
+
+            <label for="search_rental_id">Rental ID</label>
+            <input id="search_rental_id" name="rental_id" type="number"
+                   min="0">
+
+            <label for="search_amount">Amount</label>
+            <input id="search_amount" name="amount" type="number"
+                   min="0" max="999.99" step="0.01">
+
+            <label for="search_payment_date">Payment Date</label>
+            <input id="search_payment_date" name="payment_date"
+                   type="datetime-local">
+
+            <div class="form-actions">
+                <button class="search" type="submit">Search</button>
+                <button class="cancel" type="button"
+                        onclick="closeModal('searchModal')">Cancel</button>
             </div>
         </form>
     </div>
