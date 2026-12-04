@@ -21,6 +21,19 @@ sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python
   - artemis (Node 2):   http://103.231.240.136:10134
   - athena (Node 3):   http://103.231.240.136:10135
 
+Quick restart of flaskapp service:
+```
+sudo systemctl daemon-reload
+sudo systemctl reset-failed flaskapp
+sudo systemctl enable flaskapp
+sudo systemctl restart flaskapp
+```
+
+View web app logs:
+```
+sudo journalctl -u flaskapp -f
+```
+
 # Configuration
 Open config.json and edit it before running.
 On proxmox, use `nano config.json`. Make sure to save before exiting and restarting the flaskapp service.
