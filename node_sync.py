@@ -178,8 +178,6 @@ def sync_central(engine, config):
 
     print("\nStarting central node synchronization...")
 
-    token = config["CLUSTER_TOKEN"]
-
     peer_nodes = [
         config["NODE2_URL"],
         config["NODE3_URL"]
@@ -192,7 +190,6 @@ def sync_central(engine, config):
 
         payments = request_payments(
             node_url=node_url,
-            cluster_token=token
         )
 
         inserted = insert_missing_payments(
@@ -220,7 +217,6 @@ def sync_fragment(engine, config, store_id):
 
     payments = request_payments(
         node_url=config["NODE1_URL"],
-        cluster_token=config["CLUSTER_TOKEN"],
         store_id=store_id
     )
 
