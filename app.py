@@ -146,7 +146,7 @@ def return_payments():
     query = text("""
             SELECT payment_id, customer_id, store_id, rental_id, amount, payment_date
             FROM payment
-            WHERE (:store_ID IS NULL OR store_id = :store_id)
+            WHERE (:store_id IS NULL OR store_id = :store_id)
             ORDER BY payment_id
     """)
     with engine.connect() as conn:
