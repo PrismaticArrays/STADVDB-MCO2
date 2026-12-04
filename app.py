@@ -2,6 +2,8 @@ from flask import Flask, render_template, request, redirect, url_for, flash
 import json
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
+
+import requests
 from sqlalchemy import create_engine, text
 import pandas as pd
 import node_startup
@@ -122,23 +124,114 @@ def start():
         return render_template("index.html", payments=[], search_active=False)
 
 
+def get_fragment_url(store_id):
+    """Return the node URL that owns a store's payment fragment."""
+    if store_id == 1:
+        return app.config["NODE2_URL"]
+    if store_id == 2:
+        return app.config["NODE3_URL"]
+    raise ValueError("Invalid store_id. This system supports store_id 1 or 2.")
+
+
+def payment_payload(values):
+    """Convert Python values into values that can safely be sent over HTTP."""
+    payload = dict(values)
+    payload["amount"] = str(payload["amount"])
+    payload["payment_date"] = payload["payment_date"].strftime("%Y-%m-%d %H:%M:%S")
+    return payload
+
+
+def replicate_to_fragment(method, store_id, values):
+    """Send one operation to its owning fragment; the receiver never rebroadcasts."""
+    url = f"{get_fragment_url(store_id)}/internal/payment/replicate"
+    payload = payment_payload(values) if method != "DELETE" else {
+        "payment_id": values["payment_id"]
+    }
+    response = requests.request(method, url, data=payload, timeout=10)
+    response.raise_for_status()
+
+
+def central_add_and_replicate(values):
+    """Insert on Node 1 first, then replicate to the owning fragment."""
+    if int(app.config["NODE_NUM"]) != 1:
+        raise RuntimeError("Payment changes must be submitted to Node 1.")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO payment
+                (payment_id, customer_id, store_id, rental_id, amount, payment_date)
+            VALUES
+                (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
+        """), values)
+
+    replicate_to_fragment("POST", values["store_id"], values)
+
+
+def central_update_and_replicate(values):
+    """Update Node 1 and keep the correct fragment synchronized, including store moves."""
+    if int(app.config["NODE_NUM"]) != 1:
+        raise RuntimeError("Payment changes must be submitted to Node 1.")
+
+    with engine.begin() as conn:
+        existing = conn.execute(text("""
+            SELECT store_id FROM payment WHERE payment_id = :payment_id
+        """), {"payment_id": values["payment_id"]}).first()
+        if existing is None:
+            raise ValueError(f"Payment {values['payment_id']} was not found.")
+        old_store_id = int(existing.store_id)
+
+        conn.execute(text("""
+            UPDATE payment
+            SET customer_id = :customer_id,
+                store_id = :store_id,
+                rental_id = :rental_id,
+                amount = :amount,
+                payment_date = :payment_date
+            WHERE payment_id = :payment_id
+        """), values)
+
+    new_store_id = values["store_id"]
+    if old_store_id != new_store_id:
+        # Remove the old copy, then create/update the copy in the new fragment.
+        replicate_to_fragment("DELETE", old_store_id, values)
+        replicate_to_fragment("POST", new_store_id, values)
+    else:
+        replicate_to_fragment("PUT", new_store_id, values)
+
+
+def central_delete_and_replicate(payment_id):
+    """Delete from Node 1 and then delete the corresponding fragment copy."""
+    if int(app.config["NODE_NUM"]) != 1:
+        raise RuntimeError("Payment changes must be submitted to Node 1.")
+
+    with engine.begin() as conn:
+        existing = conn.execute(text("""
+            SELECT store_id FROM payment WHERE payment_id = :payment_id
+        """), {"payment_id": payment_id}).first()
+        if existing is None:
+            raise ValueError(f"Payment {payment_id} was not found.")
+        store_id = int(existing.store_id)
+        conn.execute(text("""
+            DELETE FROM payment WHERE payment_id = :payment_id
+        """), {"payment_id": payment_id})
+
+    replicate_to_fragment("DELETE", store_id, {"payment_id": payment_id})
+
+
 @app.route("/payment/add", methods=["POST"])
 def add_payment():
     try:
         values = parse_payment_form(request.form)
-        with engine.begin() as conn:
-            conn.execute(text("""
-                INSERT INTO payment
-                    (payment_id, customer_id, store_id, rental_id, amount, payment_date)
-                VALUES
-                    (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
-            """), values)
-        flash(f"Payment {values['payment_id']} was added.", "success")
+        central_add_and_replicate(values)
+        flash(f"Payment {values['payment_id']} was added on Node 1 and replicated.", "success")
     except (KeyError, ValueError, InvalidOperation) as exc:
         flash(f"Could not add payment: {exc}", "error")
+    except requests.RequestException as exc:
+        app.logger.exception("Payment was added centrally but fragment replication failed")
+        flash(f"Payment may be saved on Node 1, but replication failed: {exc}", "error")
     except Exception as exc:
         app.logger.exception("Add payment failed")
-        flash(f"Could not add payment. Check the values and whether the payment ID already exists. ({exc})", "error")
+        flash(f"Could not add payment: {exc}", "error")
     return redirect(url_for("start"))
 
 
@@ -146,22 +239,13 @@ def add_payment():
 def update_payment():
     try:
         values = parse_payment_form(request.form)
-        with engine.begin() as conn:
-            result = conn.execute(text("""
-                UPDATE payment
-                SET customer_id = :customer_id,
-                    store_id = :store_id,
-                    rental_id = :rental_id,
-                    amount = :amount,
-                    payment_date = :payment_date
-                WHERE payment_id = :payment_id
-            """), values)
-        if result.rowcount == 0:
-            flash(f"Payment {values['payment_id']} was not found.", "error")
-        else:
-            flash(f"Payment {values['payment_id']} was updated.", "success")
+        central_update_and_replicate(values)
+        flash(f"Payment {values['payment_id']} was updated and replicated.", "success")
     except (KeyError, ValueError, InvalidOperation) as exc:
         flash(f"Could not update payment: {exc}", "error")
+    except requests.RequestException as exc:
+        app.logger.exception("Payment was updated centrally but fragment replication failed")
+        flash(f"Payment may be updated on Node 1, but replication failed: {exc}", "error")
     except Exception as exc:
         app.logger.exception("Update payment failed")
         flash(f"Could not update payment: {exc}", "error")
@@ -172,21 +256,18 @@ def update_payment():
 def delete_payment():
     try:
         payment_id = int(request.form["payment_id"])
-        with engine.begin() as conn:
-            result = conn.execute(
-                text("DELETE FROM payment WHERE payment_id = :payment_id"),
-                {"payment_id": payment_id},
-            )
-        if result.rowcount == 0:
-            flash(f"Payment {payment_id} was not found.", "error")
-        else:
-            flash(f"Payment {payment_id} was deleted.", "success")
+        central_delete_and_replicate(payment_id)
+        flash(f"Payment {payment_id} was deleted and replicated.", "success")
     except (KeyError, ValueError) as exc:
         flash(f"Could not delete payment: {exc}", "error")
+    except requests.RequestException as exc:
+        app.logger.exception("Payment was deleted centrally but fragment deletion failed")
+        flash(f"Payment may be deleted on Node 1, but replication failed: {exc}", "error")
     except Exception as exc:
         app.logger.exception("Delete payment failed")
         flash(f"Could not delete payment: {exc}", "error")
     return redirect(url_for("start"))
+
 
 @app.route("/payment/search", methods=["POST"])
 def search_payment():
@@ -244,3 +325,91 @@ def return_payments():
     ).dt.strftime("%Y-%m-%d %H:%M:%S")
 
     return result.to_json(orient="records")  
+
+
+# ============================================================
+# INTERNAL WRITE / REPLICATION ENDPOINTS
+# ============================================================
+
+@app.route("/internal/payment", methods=["POST", "PUT", "DELETE"])
+def internal_payment_write():
+    """Central write endpoint. Writes locally on Node 1, then forwards once."""
+    if int(app.config["NODE_NUM"]) != 1:
+        return {"success": False, "error": "Write requests must be sent to Node 1."}, 403
+
+    try:
+        if request.method == "DELETE":
+            payment_id = int(request.form["payment_id"])
+            central_delete_and_replicate(payment_id)
+            return {"success": True, "operation": "DELETE", "payment_id": payment_id}, 200
+
+        values = parse_payment_form(request.form)
+        if request.method == "POST":
+            central_add_and_replicate(values)
+        else:
+            central_update_and_replicate(values)
+
+        return {
+            "success": True,
+            "operation": request.method,
+            "payment_id": values["payment_id"]
+        }, 200
+
+    except (KeyError, ValueError, InvalidOperation) as exc:
+        return {"success": False, "error": str(exc)}, 400
+    except requests.RequestException as exc:
+        app.logger.exception("Central write succeeded but fragment forwarding failed")
+        return {"success": False, "error": "Fragment forwarding failed", "details": str(exc)}, 502
+    except Exception as exc:
+        app.logger.exception("Internal central write failed")
+        return {"success": False, "error": str(exc)}, 500
+
+
+@app.route("/internal/payment/replicate", methods=["POST", "PUT", "DELETE"])
+def replicate_payment():
+    """Apply a replicated operation locally. This endpoint NEVER forwards it."""
+    try:
+        method = request.method
+
+        if method == "DELETE":
+            payment_id = int(request.form["payment_id"])
+            with engine.begin() as conn:
+                conn.execute(text("""
+                    DELETE FROM payment WHERE payment_id = :payment_id
+                """), {"payment_id": payment_id})
+        else:
+            values = parse_payment_form(request.form)
+            # Upsert makes repeated delivery safe for POST and PUT replication.
+            with engine.begin() as conn:
+                conn.execute(text("""
+                    INSERT INTO payment
+                        (payment_id, customer_id, store_id, rental_id, amount, payment_date)
+                    VALUES
+                        (:payment_id, :customer_id, :store_id, :rental_id, :amount, :payment_date)
+                    ON DUPLICATE KEY UPDATE
+                        customer_id = VALUES(customer_id),
+                        store_id = VALUES(store_id),
+                        rental_id = VALUES(rental_id),
+                        amount = VALUES(amount),
+                        payment_date = VALUES(payment_date)
+                """), values)
+            payment_id = values["payment_id"]
+
+        return {
+            "success": True,
+            "node": int(app.config["NODE_NUM"]),
+            "operation": method,
+            "payment_id": payment_id
+        }, 200
+
+    except (KeyError, ValueError, InvalidOperation) as exc:
+        return {"success": False, "error": str(exc)}, 400
+    except Exception as exc:
+        app.logger.exception("Local replication failed")
+        return {"success": False, "error": str(exc)}, 500
+
+
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)
