@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import create_engine, text
 import pandas as pd
 
+
 app = Flask(__name__)
 app.secret_key = "replace-this-with-a-random-secret-key"
 app.config.from_file("config.json", load=json.load)
@@ -137,3 +138,19 @@ def delete_payment():
         app.logger.exception("Delete payment failed")
         flash(f"Could not delete payment: {exc}", "error")
     return redirect(url_for("start"))
+
+@app.rote("/internal/payment", methods=["GET"])
+def return_payments():
+    # returns json rows of payment depending on given store_id, unless if no store_id was given, where it will return all payment rows
+    store_id = request.args.get("store_id", type=int)
+    query = text("""
+            SELECT payment_id, customer_id, store_id, rental_id, amount, payment_date
+            FROM payment
+            WHERE (:store_ID IS NULL OR store_id = :store_id)
+            ORDER BY payment_id
+    """)
+    with engine.connect() as conn:
+        #result = conn.execute(query, {"store_id": store_id})
+        result = pd.read_sql(query, conn, params={"store_id": store_id})
+
+    return result.to_json(orient="records")  
