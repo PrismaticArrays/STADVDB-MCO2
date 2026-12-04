@@ -133,11 +133,18 @@ def insert_missing_payments(engine, payments, expected_store_id=None):
             # Convert JSON values back into Python types.
             payment_date = payment["payment_date"]
 
+            payment_date = payment["payment_date"]
+
             if payment_date is not None:
-                payment_date = datetime.strptime(
-                    payment_date,
-                    "%Y-%m-%d %H:%M:%S"
-                )
+                if isinstance(payment_date, (int, float)):
+                    payment_date = datetime.fromtimestamp(
+                        payment_date / 1000
+                    )
+                else:
+                    payment_date = datetime.strptime(
+                        payment_date,
+                        "%Y-%m-%d %H:%M:%S"
+                    )
 
             payment_data = {
                 "payment_id": int(payment["payment_id"]),

@@ -153,4 +153,9 @@ def return_payments():
         #result = conn.execute(query, {"store_id": store_id})
         result = pd.read_sql(query, conn, params={"store_id": store_id})
 
+    # Convert payment_date into a readable string.
+    result["payment_date"] = pd.to_datetime(
+        result["payment_date"]
+    ).dt.strftime("%Y-%m-%d %H:%M:%S")
+
     return result.to_json(orient="records")  
