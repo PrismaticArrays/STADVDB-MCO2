@@ -139,7 +139,7 @@ def delete_payment():
         flash(f"Could not delete payment: {exc}", "error")
     return redirect(url_for("start"))
 
-@app.rote("/internal/payment", methods=["GET"])
+@app.route("/internal/payment", methods=["GET"])
 def return_payments():
     # returns json rows of payment depending on given store_id, unless if no store_id was given, where it will return all payment rows
     store_id = request.args.get("store_id", type=int)
