@@ -11,7 +11,7 @@ On proxmox, when updating:
   - On proxmox, can't do `pip install`, instead do `apt install python3-[PACKAGE]`. You can install multiple packages at once: `apt install python3-[PACKAGE] python3-[PACKAGE]`.
   - Bulk installation of dependencies for proxmox (please update when needed!!!):
 ```
-sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python3-flask python3-sqlalchemy python3-pymysql python3-pandas
+sudo apt install mysql-server gunicorn git nginx curl python3 python3-pip python3-flask python3-sqlalchemy python3-pymysql python3-pandas python3-requests 
 ```
 5. Restart flaskapp service: `sudo systemctl restart flaskapp`
 6. Check flaskapp service status: `sudo systemctl status flaskapp`
