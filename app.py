@@ -220,14 +220,14 @@ def operation_payload(method, values):
 @contextmanager
 def recovery_lock(lock_name, timeout=10):
     with engine.connect() as lock_connection:
-        acquired = lock_connection.execute(
-            text("SELECT GET_LOCK(:lock_name, :timeout)"),
-            {"lock_name": lock_name, "timeout": timeout}
-        ).scalar()
+        with lock_connection.begin():
+            acquired = lock_connection.execute(
+                text("SELECT GET_LOCK(:lock_name, :timeout)"),
+                {"lock_name": lock_name, "timeout": timeout}
+            ).scalar()
         if acquired != 1:
             raise TimeoutError(f"Could not acquire lock {lock_name}.")
         try:
-            lock_connection.commit()
             yield lock_connection
         finally:
             if not lock_connection.invalidated:

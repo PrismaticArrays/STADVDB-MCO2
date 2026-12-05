@@ -162,6 +162,8 @@ class TransactionRoutingTests(unittest.TestCase):
             with payment_app.payment_write_lock(41):
                 pass
 
+        lock_connection.begin.assert_called_once_with()
+        lock_connection.commit.assert_not_called()
         statements = [
             str(call.args[0])
             for call in lock_connection.execute.call_args_list
